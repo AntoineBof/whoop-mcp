@@ -14,6 +14,13 @@ export function lichessUsername() {
   return USERNAME;
 }
 
+// Les outils acceptent un pseudo quelconque (les eleves), et retombent sur le
+// compte par defaut quand l'appel n'en precise aucun.
+function resolve(joueur) {
+  const name = typeof joueur === 'string' ? joueur.trim() : '';
+  return name || USERNAME;
+}
+
 function toMs(value, { endOfDay = false } = {}) {
   if (value === undefined || value === null || value === '') return undefined;
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -64,8 +71,8 @@ function localParts(ms) {
 }
 
 // Transforme une partie brute en ligne compacte vue du cote du joueur.
-function compact(game, cutoffHour) {
-  const me = USERNAME.toLowerCase();
+function compact(game, cutoffHour, joueur) {
+  const me = resolve(joueur).toLowerCase();
   const isWhite = game.players?.white?.user?.id === me;
   const color = isWhite ? 'white' : 'black';
   const mine = game.players?.[color] || {};
@@ -112,8 +119,8 @@ function compact(game, cutoffHour) {
 }
 
 // Lit le flux NDJSON des parties, dans l'ordre chronologique.
-async function streamGames({ start, end, max, perfType, rated, cutoffHour = 5 }) {
-  const url = new URL(`${API_BASE}/api/games/user/${encodeURIComponent(USERNAME)}`);
+async function streamGames({ start, end, max, perfType, rated, cutoffHour = 5, joueur }) {
+  const url = new URL(`${API_BASE}/api/games/user/${encodeURIComponent(resolve(joueur))}`);
   const params = {
     since: toMs(start),
     until: toMs(end, { endOfDay: true }),
@@ -150,7 +157,7 @@ async function streamGames({ start, end, max, perfType, rated, cutoffHour = 5 })
       while ((index = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, index).trim();
         buffer = buffer.slice(index + 1);
-        if (line) games.push(compact(JSON.parse(line), cutoffHour));
+        if (line) games.push(compact(JSON.parse(line), cutoffHour, joueur));
       }
       if (Date.now() > deadline) {
         truncated = true;
@@ -161,7 +168,7 @@ async function streamGames({ start, end, max, perfType, rated, cutoffHour = 5 })
   } catch (error) {
     if (!truncated) throw error;
   }
-  if (!truncated && buffer.trim()) games.push(compact(JSON.parse(buffer), cutoffHour));
+  if (!truncated && buffer.trim()) games.push(compact(JSON.parse(buffer), cutoffHour, joueur));
   if (max && games.length >= max) truncated = true;
   const last = games[games.length - 1];
   return {
@@ -227,9 +234,9 @@ function aggregateByDay(games) {
 }
 
 export const lichess = {
-  profile: () => getJson(`/api/user/${encodeURIComponent(USERNAME)}`),
-  ratingHistory: () => getJson(`/api/user/${encodeURIComponent(USERNAME)}/rating-history`),
-  perf: (perf) => getJson(`/api/user/${encodeURIComponent(USERNAME)}/perf/${encodeURIComponent(perf)}`),
+  profile: (joueur) => getJson(`/api/user/${encodeURIComponent(resolve(joueur))}`),
+  ratingHistory: (joueur) => getJson(`/api/user/${encodeURIComponent(resolve(joueur))}/rating-history`),
+  perf: (perf, joueur) => getJson(`/api/user/${encodeURIComponent(resolve(joueur))}/perf/${encodeURIComponent(perf)}`),
   game: (id) =>
     getJson(`/game/export/${encodeURIComponent(id)}`, {
       clocks: 'true',
@@ -241,10 +248,10 @@ export const lichess = {
     }),
   async games(options) {
     const { games, truncated, resume, lastId } = await streamGames(options);
-    return { total: games.length, tronque: truncated, reprendre_a_partir_de: resume, derniere_id: lastId, tsv: toTsv(games) };
+    return { joueur: resolve(options?.joueur), total: games.length, tronque: truncated, reprendre_a_partir_de: resume, derniere_id: lastId, tsv: toTsv(games) };
   },
   async daily(options) {
     const { games, truncated, resume } = await streamGames(options);
-    return { parties_lues: games.length, tronque: truncated, reprendre_a_partir_de: resume, jours: aggregateByDay(games) };
+    return { joueur: resolve(options?.joueur), parties_lues: games.length, tronque: truncated, reprendre_a_partir_de: resume, jours: aggregateByDay(games) };
   },
 };
