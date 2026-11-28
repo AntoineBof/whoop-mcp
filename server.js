@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { whoop, toIso, daysAgoIso } from './whoop.js';
 import { status as tokenStatus, NeedsAuthorization } from './tokens.js';
 import { lichess, lichessUsername } from './lichess.js';
+import { chesscom } from './chesscom.js';
 
 const rangeSchema = {
   start: z
@@ -193,6 +194,7 @@ export function createServer() {
       .optional()
       .describe('Filtre de cadence, valeurs separees par des virgules : ultraBullet, bullet, blitz, rapid, classical, correspondence.'),
     classees: z.boolean().optional().describe('true pour les parties classees seulement, false pour les amicales seulement.'),
+    joueur: z.string().max(40).optional().describe('Pseudo Lichess a interroger, par exemple celui d\'un eleve. Par defaut : le compte du serveur.'),
   };
 
   function gamesArgs(args, defaultMax) {
@@ -202,6 +204,7 @@ export function createServer() {
       max: args.max || defaultMax,
       perfType: args.cadence,
       rated: args.classees,
+      joueur: args.joueur,
     };
   }
 
@@ -210,12 +213,12 @@ export function createServer() {
     {
       title: 'Profil Lichess',
       description:
-        `Profil Lichess de ${lichessUsername()} : classement et nombre de parties par cadence, ` +
-        'totaux de victoires, nulles et defaites, temps de jeu.',
-      inputSchema: {},
+        'Profil Lichess d\'un joueur : classement et nombre de parties par cadence, ' +
+        `totaux de victoires, nulles et defaites, temps de jeu. Sans argument : ${lichessUsername()}.`,
+      inputSchema: { joueur: z.string().max(40).optional().describe('Pseudo Lichess a interroger. Par defaut : le compte du serveur.') },
       annotations: readOnly,
     },
-    guard(async () => ok(await lichess.profile())),
+    guard(async (args) => ok(await lichess.profile(args?.joueur))),
   );
 
   server.registerTool(
@@ -271,13 +274,14 @@ export function createServer() {
       inputSchema: {
         cadence: z.string().optional().describe('Nom de cadence a garder, par exemple Blitz, Bullet ou Rapid. Par defaut : Bullet, Blitz et Rapid.'),
         depuis: z.string().optional().describe('Ne garder que les points a partir de cette date, AAAA-MM-JJ.'),
+        joueur: z.string().max(40).optional().describe('Pseudo Lichess a interroger. Par defaut : le compte du serveur.'),
       },
       annotations: readOnly,
     },
     guard(async (args) => {
       const wanted = args.cadence ? [args.cadence.toLowerCase()] : ['bullet', 'blitz', 'rapid'];
       const since = args.depuis ? Date.parse(`${args.depuis}T00:00:00Z`) : 0;
-      const history = await lichess.ratingHistory();
+      const history = await lichess.ratingHistory(args.joueur);
       return ok(
         history
           .filter((entry) => wanted.includes(entry.name.toLowerCase()))
@@ -286,6 +290,160 @@ export function createServer() {
             points: entry.points.filter(([y, m, d]) => Date.UTC(y, m, d) >= since),
           })),
       );
+    }),
+  );
+
+  /* ---------------- Chess.com ---------------- */
+
+  const ccSchema = {
+    ...gamesSchema,
+    joueur: z.string().max(40).optional().describe('Pseudo Chess.com a interroger, par exemple celui d\'un eleve.'),
+  };
+
+  server.registerTool(
+    'chesscom_profile',
+    {
+      title: 'Profil Chess.com',
+      description:
+        'Profil et classements Chess.com d\'un joueur : classement par cadence (bullet, blitz, rapid, daily), ' +
+        'meilleur classement, bilan victoires nulles defaites, classement tactique et meilleur Puzzle Rush.',
+      inputSchema: { joueur: z.string().max(40).describe('Pseudo Chess.com.') },
+      annotations: readOnly,
+    },
+    guard(async (args) => {
+      const [profil, stats] = await Promise.all([chesscom.profile(args.joueur), chesscom.stats(args.joueur)]);
+      return ok({
+        joueur: profil?.username,
+        nom: profil?.name || '',
+        pays: (profil?.country || '').split('/').pop(),
+        inscrit_le: profil?.joined ? new Date(profil.joined * 1000).toISOString().slice(0, 10) : null,
+        derniere_connexion: profil?.last_online ? new Date(profil.last_online * 1000).toISOString().slice(0, 10) : null,
+        classements: ['chess_bullet', 'chess_blitz', 'chess_rapid', 'chess_daily'].reduce((acc, k) => {
+          const v = stats?.[k];
+          if (v) {
+            acc[k.replace('chess_', '')] = {
+              actuel: v.last?.rating ?? null,
+              meilleur: v.best?.rating ?? null,
+              G: v.record?.win ?? 0,
+              N: v.record?.draw ?? 0,
+              P: v.record?.loss ?? 0,
+            };
+          }
+          return acc;
+        }, {}),
+        tactique: stats?.tactics?.highest?.rating ?? null,
+        puzzle_rush: stats?.puzzle_rush?.best?.score ?? null,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'chesscom_games',
+    {
+      title: 'Parties Chess.com',
+      description:
+        'Liste compacte des parties Chess.com sur une periode, memes colonnes que lichess_games : ' +
+        'identifiant, jour, date et heure de Paris, cadence, temps, couleur, resultat (G, N, P), classements, ' +
+        'variation de classement, type de fin, nombre de coups, ouverture, precision si la partie a ete analysee. ' +
+        'Chess.com date une partie a sa fin et ne publie pas les pendules coup par coup.',
+      inputSchema: ccSchema,
+      annotations: readOnly,
+    },
+    guard(async (args) => ok(await chesscom.games(gamesArgs(args, 300)))),
+  );
+
+  server.registerTool(
+    'chesscom_daily',
+    {
+      title: 'Resultats Chess.com par jour',
+      description:
+        'Resultats Chess.com agreges par journee : parties, victoires, nulles, defaites, score en pourcentage, ' +
+        'variation de classement, detail par cadence, premiere et derniere heure de jeu.',
+      inputSchema: ccSchema,
+      annotations: readOnly,
+    },
+    guard(async (args) => ok(await chesscom.daily(gamesArgs(args, 700)))),
+  );
+
+  /* ------- Le resume de plusieurs joueurs en un seul appel ------- */
+
+  server.registerTool(
+    'echecs_resume_eleves',
+    {
+      title: 'Resume de plusieurs joueurs',
+      description:
+        'Pour chaque eleve de la liste, ce qu\'il a joue sur la periode, sur Lichess et sur Chess.com : ' +
+        'nombre de parties, victoires, nulles, defaites, variation de classement, ouvertures les plus jouees, ' +
+        'et les parties a revoir (les defaites les plus recentes, avec leur identifiant). ' +
+        'A appeler une fois avant une journee de cours plutot qu\'un outil par eleve. ' +
+        'Un eleve qui n\'a pas joue est rendu avec parties a zero, ce qui est une information en soi.',
+      inputSchema: {
+        eleves: z
+          .array(
+            z.object({
+              nom: z.string().max(60).describe('Prenom de l\'eleve, pour relire le resultat.'),
+              lichess: z.string().max(40).optional().describe('Pseudo Lichess, si connu.'),
+              chesscom: z.string().max(40).optional().describe('Pseudo Chess.com, si connu.'),
+            }),
+          )
+          .min(1)
+          .max(40)
+          .describe('Les eleves a interroger.'),
+        start: z.string().optional().describe('Debut de periode, AAAA-MM-JJ. Par defaut : il y a 7 jours.'),
+        end: z.string().optional().describe('Fin de periode, AAAA-MM-JJ. Par defaut : maintenant.'),
+        a_revoir: z.number().int().min(0).max(5).optional().describe('Nombre de defaites a remonter par eleve (defaut 2).'),
+      },
+      annotations: readOnly,
+    },
+    guard(async (args) => {
+      const start = args.start || daysAgoIso(7);
+      const end = args.end;
+      const nRevoir = args.a_revoir ?? 2;
+
+      const lire = async (source, pseudo) => {
+        if (!pseudo) return null;
+        try {
+          const r = await (source === 'lichess' ? lichess : chesscom).games({ start, end, max: 200, joueur: pseudo });
+          const lignes = (r.tsv || '').split('\n').slice(1).filter(Boolean);
+          const cols = (r.tsv || '').split('\n')[0].split('\t');
+          const idx = (nom) => cols.indexOf(nom);
+          const parties = lignes.map((l) => l.split('\t'));
+          const compte = (code) => parties.filter((p) => p[idx('resultat')] === code).length;
+          const ouvertures = {};
+          for (const p of parties) {
+            const o = p[idx('ouverture')];
+            if (o) ouvertures[o] = (ouvertures[o] || 0) + 1;
+          }
+          return {
+            source,
+            pseudo,
+            parties: parties.length,
+            G: compte('G'),
+            N: compte('N'),
+            P: compte('P'),
+            diff: parties.reduce((a, p) => a + (Number(p[idx('diff')]) || 0), 0),
+            ouvertures: Object.entries(ouvertures).sort((a, b) => b[1] - a[1]).slice(0, 3)
+              .map(([nom, n]) => `${nom} (${n})`),
+            a_revoir: parties.filter((p) => p[idx('resultat')] === 'P').slice(-nRevoir)
+              .map((p) => ({ id: p[idx('id')], date: p[idx('date')], couleur: p[idx('couleur')], ouverture: p[idx('ouverture')] })),
+          };
+        } catch (error) {
+          return { source, pseudo, erreur: String(error.message).slice(0, 160) };
+        }
+      };
+
+      const resultats = [];
+      for (const eleve of args.eleves) {
+        const [li, cc] = await Promise.all([lire('lichess', eleve.lichess), lire('chesscom', eleve.chesscom)]);
+        const comptes = [li, cc].filter(Boolean);
+        resultats.push({
+          nom: eleve.nom,
+          a_joue: comptes.some((c) => (c.parties || 0) > 0),
+          total_parties: comptes.reduce((a, c) => a + (c.parties || 0), 0),
+          comptes,
+        });
+      }
+      return ok({ periode: { start, end: end || 'maintenant' }, eleves: resultats });
     }),
   );
 

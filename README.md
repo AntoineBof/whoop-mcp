@@ -17,8 +17,33 @@ palier gratuit, aucun disque persistant.
 | `whoop_body_measurement` | Taille, poids, FC max |
 | `whoop_auth_status` | Diagnostic de l'autorisation OAuth, sans appel à Whoop |
 
+### Échecs
+
+| Outil | Contenu |
+| --- | --- |
+| `lichess_profile` | Classements et bilan par cadence |
+| `lichess_games` | Parties d'une période en TSV : résultat, classements, ouverture, pendules, précision |
+| `lichess_daily` | Les mêmes parties agrégées par journée, alignées sur la journée Whoop |
+| `lichess_game` | Une partie complète : PGN, pendules coup par coup, analyse |
+| `lichess_rating_history` | Évolution du classement par cadence |
+| `chesscom_profile` | Classements Chess.com, meilleur classement, tactique, Puzzle Rush |
+| `chesscom_games` | Parties Chess.com, mêmes colonnes que `lichess_games` |
+| `chesscom_daily` | Agrégat par journée |
+| `echecs_resume_eleves` | Plusieurs joueurs en un appel : ce que chacun a joué, et les parties à revoir |
+
+Tous ces outils acceptent un paramètre `joueur` : sans lui, Lichess retombe
+sur le compte du serveur (`LICHESS_USERNAME`, par défaut `AntoineBof`), ce qui
+laisse les appels existants inchangés. Avec lui, on interroge n'importe quel
+pseudo public, par exemple celui d'un élève. Les deux API sont publiques et ne
+demandent aucune authentification.
+
+`echecs_resume_eleves` est fait pour la préparation d'une journée de cours :
+on lui passe la liste des élèves avec leurs pseudos, il rend pour chacun le
+nombre de parties, le bilan, la variation de classement, les ouvertures les
+plus jouées et les dernières défaites avec leur identifiant.
+
 Les périodes acceptent `AAAA-MM-JJ` ou un ISO 8601 complet. Tout est en
-lecture seule, aucune écriture vers Whoop.
+lecture seule, aucune écriture vers Whoop, Lichess ou Chess.com.
 
 ## Choix techniques
 
